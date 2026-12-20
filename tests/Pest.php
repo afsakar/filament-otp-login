@@ -37,6 +37,7 @@ function registerAccentInsensitiveCollation(): void
 function createOtpCodesTable(): void
 {
     (include __DIR__ . '/../database/migrations/create_filament_otp_login_table.php.stub')->up();
+    (include __DIR__ . '/../database/migrations/add_panel_id_to_filament_otp_login_table.php.stub')->up();
 }
 
 /**

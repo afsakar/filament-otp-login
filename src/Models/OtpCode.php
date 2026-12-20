@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Throwable;
 
 /**
+ * @property string|null $panel_id
  * @property string $code
  * @property string $identifier
  * @property Carbon $expires_at

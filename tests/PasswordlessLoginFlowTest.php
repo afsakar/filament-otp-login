@@ -130,6 +130,9 @@ it('stops checking codes for an account after too many guesses, whatever the cli
 
     $component->set('data.otp', '654321')->call('authenticate')->assertHasErrors('data.otp');
 
+    expect($component->errors()->first('data.otp'))
+        ->not->toBe(__('filament-otp-login::translations.validation.invalid_code'));
+
     $this->travel(FilamentOtpLoginPlugin::get()->getRateLimitDecaySeconds() + 1)->seconds();
 
     $clientIp = '10.3.0.1';

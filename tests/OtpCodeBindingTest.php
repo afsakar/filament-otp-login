@@ -30,6 +30,7 @@ beforeEach(function () {
     // The otp_codes column folds accents, so both accounts' rows match the same lookup.
     Schema::create('otp_codes', function (Blueprint $table) {
         $table->id();
+        $table->string('panel_id')->nullable();
         $table->string('code');
         $table->string('identifier')->collation('accent_insensitive')->index();
         $table->dateTime('expires_at');

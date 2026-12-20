@@ -66,6 +66,16 @@ Schema::table('otp_codes', function (Blueprint $table) {
 
 OTP codes are now stored as hashes. Any active OTP code created before the upgrade will no longer verify; users can request a new code.
 
+### Upgrading to 2.0.3
+
+2.0.3 adds a `panel_id` column to the OTP table, so codes issued on one panel never count on another. Publish and run the new migration before you deploy it; logins fail until the column exists. If you set `->tableName()`, add the same nullable `panel_id` string column to that table in your own migration.
+
+```php
+Schema::table('otp_codes', function (Blueprint $table) {
+    $table->string('panel_id')->nullable()->after('id');
+});
+```
+
 ## Usage
 
 Just register the `Afsakar\FilamentOtpLogin\FilamentOtpLoginPlugin` plugin in the your panel provider file.

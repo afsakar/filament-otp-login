@@ -179,8 +179,13 @@ class Login extends BaseLogin
         $user = $this->findUser($this->data);
 
         if ($user && (! $this->withinVerificationLimit($user))) {
+            $seconds = RateLimiter::availableIn($this->verificationAttemptsKey($user));
+
             throw ValidationException::withMessages([
-                'data.otp' => __('filament-otp-login::translations.validation.invalid_code'),
+                'data.otp' => __('filament-panels::auth/pages/login.notifications.throttled.title', [
+                    'seconds' => $seconds,
+                    'minutes' => ceil($seconds / 60),
+                ]),
             ]);
         }
 
@@ -214,7 +219,7 @@ class Login extends BaseLogin
 
     protected function verificationAttemptsKey(Authenticatable $user): string
     {
-        return 'filament-otp-login:verification-attempts:' . sha1(static::class . '|' . $this->storedIdentifier($user));
+        return 'filament-otp-login:verification-attempts:' . sha1(Filament::getCurrentPanel()->getId() . '|' . $this->storedIdentifier($user));
     }
 
     /**
@@ -228,6 +233,7 @@ class Login extends BaseLogin
         $identifier = $this->storedIdentifier($user);
 
         return OtpCode::query()
+            ->where('panel_id', Filament::getCurrentPanel()->getId())
             ->where($column, $identifier)
             ->latest('id')
             ->get()
@@ -244,6 +250,7 @@ class Login extends BaseLogin
         $this->codesFor($user)->each->delete();
 
         OtpCode::create([
+            'panel_id' => Filament::getCurrentPanel()->getId(),
             $this->plugin()->getIdentifierColumn() => $this->storedIdentifier($user),
             'code' => Hash::make($this->otpCode),
             'expires_at' => now()->addSeconds($this->plugin()->getOtpCodeExpiresIn()),
