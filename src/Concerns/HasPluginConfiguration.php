@@ -3,6 +3,8 @@
 namespace Afsakar\FilamentOtpLogin\Concerns;
 
 use Afsakar\FilamentOtpLogin\Notifications\SendOtpCode;
+use Filament\Facades\Filament;
+use Illuminate\Auth\EloquentUserProvider;
 
 trait HasPluginConfiguration
 {
@@ -113,7 +115,19 @@ trait HasPluginConfiguration
 
     public function getUserModel(): string
     {
-        return $this->userModel ?: config('auth.providers.users.model', 'App\\Models\\User');
+        if (filled($this->userModel)) {
+            return $this->userModel;
+        }
+
+        return $this->getPanelGuardModel() ?? config('auth.providers.users.model', 'App\\Models\\User');
+    }
+
+    // The model the panel guard restores the session with after login, when the guard is Eloquent-backed.
+    public function getPanelGuardModel(): ?string
+    {
+        $provider = Filament::auth()->getProvider(); // @phpstan-ignore method.notFound
+
+        return $provider instanceof EloquentUserProvider ? $provider->getModel() : null;
     }
 
     public function getTableName(): string

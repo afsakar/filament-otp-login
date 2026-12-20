@@ -27,5 +27,6 @@ return [
     'validation' => [
         'invalid_code' => 'Girdiğiniz şifre geçersiz.',
         'expired_code' => 'Girdiğiniz şifrenin süresi dolmuş. Lütfen yeni bir şifre isteyin.',
+        'multi_factor_not_supported' => 'Hesabınız bu giriş sayfasının desteklemediği çok adımlı doğrulamayı kullanıyor. Lütfen bir yöneticiyle iletişime geçin.',
     ],
 ];

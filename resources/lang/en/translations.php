@@ -27,5 +27,6 @@ return [
     'validation' => [
         'invalid_code' => 'The code you entered is invalid.',
         'expired_code' => 'The code you entered has expired.',
+        'multi_factor_not_supported' => 'Your account uses multi-factor authentication, which this login page does not support. Please contact an administrator.',
     ],
 ];

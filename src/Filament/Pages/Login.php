@@ -20,8 +20,11 @@ use Filament\Schemas\Components\Component;
 use Filament\Schemas\Schema;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\HtmlString;
+use Illuminate\Support\Timebox;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\On;
 
@@ -40,16 +43,13 @@ class Login extends BaseLogin
 
     public string $identifier = '';
 
+    protected string $notificationRoute = '';
+
     public int $countDown = 120;
 
     protected function plugin(): FilamentOtpLoginPlugin
     {
         return FilamentOtpLoginPlugin::get();
-    }
-
-    protected function identifier(): string
-    {
-        return (string) ($this->data[$this->plugin()->getIdentifierFormField()] ?? '');
     }
 
     public function getView(): string
@@ -79,7 +79,7 @@ class Login extends BaseLogin
         $this->countDown = $this->plugin()->getOtpCodeExpiresIn();
     }
 
-    protected function rateLimiter()
+    protected function rateLimiter(): bool
     {
         try {
             $this->rateLimit(
@@ -99,8 +99,10 @@ class Login extends BaseLogin
                 ->danger()
                 ->send();
 
-            return null;
+            return false;
         }
+
+        return true;
     }
 
     protected function resendRateLimiter(): void
@@ -114,7 +116,9 @@ class Login extends BaseLogin
 
     public function authenticate(): ?LoginResponse
     {
-        $this->rateLimiter();
+        if (! $this->rateLimiter()) {
+            return null;
+        }
 
         $this->verifyCode();
 
@@ -129,6 +133,8 @@ class Login extends BaseLogin
 
         if ($this->isPasswordless()) {
             $user = $this->getUserFromFormData($data);
+
+            $this->ensureUserHasNoMultiFactorAuthentication($user);
 
             Filament::auth()->login($user, $data['remember'] ?? false);
 
@@ -145,16 +151,42 @@ class Login extends BaseLogin
 
         $this->ensureUserCanAccessPanel($user);
 
+        $this->ensureUserHasNoMultiFactorAuthentication($user);
+
         session()->regenerate();
     }
 
-    public function verifyCode(): void
+    // The plugin cannot run Filament's multi-factor challenge, so it must not sign in a user who relies on it.
+    protected function ensureUserHasNoMultiFactorAuthentication(Authenticatable $user): void
     {
-        $code = OtpCode::query()
-            ->where($this->plugin()->getIdentifierColumn(), $this->identifier())
-            ->first();
+        foreach (Filament::getMultiFactorAuthenticationProviders() as $provider) {
+            if (! $provider->isEnabled($user)) {
+                continue;
+            }
 
-        if ((! $code) || (! Hash::check($this->data['otp'], $code->code))) {
+            Filament::auth()->logout();
+
+            $message = __('filament-otp-login::translations.validation.multi_factor_not_supported');
+
+            Notification::make()->title($message)->danger()->send();
+
+            throw ValidationException::withMessages(['data.otp' => $message]);
+        }
+    }
+
+    protected function verifyCode(): void
+    {
+        $user = $this->findUser($this->data);
+
+        if ($user && (! $this->withinVerificationLimit($user))) {
+            throw ValidationException::withMessages([
+                'data.otp' => __('filament-otp-login::translations.validation.invalid_code'),
+            ]);
+        }
+
+        $code = $user ? $this->codesFor($user)->first() : null;
+
+        if ((! $code) || (! Hash::check((string) ($this->data['otp'] ?? ''), $code->code))) {
             throw ValidationException::withMessages([
                 'data.otp' => __('filament-otp-login::translations.validation.invalid_code'),
             ]);
@@ -163,32 +195,67 @@ class Login extends BaseLogin
                 'data.otp' => __('filament-otp-login::translations.validation.expired_code'),
             ]);
         } else {
+            RateLimiter::clear($this->verificationAttemptsKey($user));
+
             $this->dispatch('codeVerified');
 
             $code->delete();
         }
     }
 
-    public function generateCode(): void
+    // Counted before the code is compared, so parallel and rotating-IP guesses share one budget per account,
+    // and a new code does not reset it.
+    protected function withinVerificationLimit(Authenticatable $user): bool
+    {
+        $attempts = RateLimiter::hit($this->verificationAttemptsKey($user), $this->plugin()->getRateLimitDecaySeconds());
+
+        return $attempts <= $this->plugin()->getRateLimitAttempts();
+    }
+
+    protected function verificationAttemptsKey(Authenticatable $user): string
+    {
+        return 'filament-otp-login:verification-attempts:' . sha1(static::class . '|' . $this->storedIdentifier($user));
+    }
+
+    /**
+     * The identifier column may compare accent- or case-insensitively, so only exact matches belong to this user.
+     *
+     * @return Collection<int, OtpCode>
+     */
+    protected function codesFor(Authenticatable $user): Collection
+    {
+        $column = $this->plugin()->getIdentifierColumn();
+        $identifier = $this->storedIdentifier($user);
+
+        return OtpCode::query()
+            ->where($column, $identifier)
+            ->latest('id')
+            ->get()
+            ->filter(fn (OtpCode $code): bool => $code->getAttribute($column) === $identifier)
+            ->values();
+    }
+
+    protected function generateCode(Authenticatable $user): void
     {
         $length = $this->plugin()->getOtpCodeLength();
 
         $this->otpCode = str_pad(random_int(0, 10 ** $length - 1), $length, '0', STR_PAD_LEFT);
 
-        OtpCode::updateOrCreate([
-            $this->plugin()->getIdentifierColumn() => $this->identifier(),
-        ], [
+        $this->codesFor($user)->each->delete();
+
+        OtpCode::create([
+            $this->plugin()->getIdentifierColumn() => $this->storedIdentifier($user),
             'code' => Hash::make($this->otpCode),
             'expires_at' => now()->addSeconds($this->plugin()->getOtpCodeExpiresIn()),
         ]);
-
-        $this->dispatch('countDownStarted');
     }
 
     public function sendOtp(): void
     {
 
-        $this->rateLimiter();
+        if (! $this->rateLimiter()) {
+            return;
+        }
 
         $data = $this->form->getState();
 
@@ -198,22 +265,45 @@ class Login extends BaseLogin
     #[On('resendCode')]
     public function resendCode(): void
     {
-        $this->rateLimiter();
+        if (! $this->rateLimiter()) {
+            return;
+        }
+
         $this->resendRateLimiter();
 
-        $this->generateCode();
+        // Resend must not skip the password check that sendOtp() enforces.
+        if ((! $this->isPasswordless()) && (! Filament::auth()->validate($this->getCredentialsFromFormData($this->data)))) {
+            $this->throwFailureValidationException();
+        }
 
-        $this->sendOtpToUser($this->otpCode);
+        $this->requestCode($this->findUser($this->data));
     }
 
-    protected function sendOtpToUser(string $otpCode): void
+    // Answers the same way whether or not the identifier belongs to a panel user, so the form cannot reveal accounts.
+    protected function requestCode(?Authenticatable $user): void
     {
-        $this->identifier = $this->identifier();
+        $this->identifier = (string) ($this->data[$this->plugin()->getIdentifierFormField()] ?? '');
         $this->email = $this->identifier;
 
-        $notificationClass = $this->plugin()->getNotificationClass();
+        // The timebox keeps a known account's hashing and mailing from showing up in the response time.
+        app(Timebox::class)->call(function () use ($user): void {
+            if (! $user) {
+                return;
+            }
 
-        $this->notify(new $notificationClass($otpCode, $this->plugin()->getOtpCodeExpiresIn()));
+            $this->generateCode($user);
+
+            // Route to the stored value, never the typed one: the lookup may match through collation folding.
+            $this->notificationRoute = $this->storedIdentifier($user);
+
+            $notificationClass = $this->plugin()->getNotificationClass();
+
+            $this->notify(new $notificationClass($this->otpCode, $this->plugin()->getOtpCodeExpiresIn()));
+        }, (int) config('auth.timebox_duration', 200_000));
+
+        $this->dispatch('countDownStarted');
+
+        $this->step = 2;
 
         Notification::make()
             ->title(__('filament-otp-login::translations.notifications.title'))
@@ -317,19 +407,42 @@ class Login extends BaseLogin
      */
     protected function getUserFromFormData(array $data): Authenticatable
     {
+        return $this->findUser($data) ?? $this->throwFailureValidationException();
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    protected function findUser(array $data): ?Authenticatable
+    {
         $userModel = $this->plugin()->getUserModel();
 
         $user = $userModel::query()
-            ->where($this->plugin()->getUserIdentifierColumn(), $data[$this->plugin()->getIdentifierFormField()])
+            ->where($this->plugin()->getUserIdentifierColumn(), $data[$this->plugin()->getIdentifierFormField()] ?? null)
             ->first();
 
-        if (! $user) {
-            $this->throwFailureValidationException();
+        if ((! $user) || (! $this->belongsToPanelGuard($user))) {
+            return null;
         }
 
-        $this->ensureUserCanAccessPanel($user);
+        if (($user instanceof FilamentUser) && (! $user->canAccessPanel(Filament::getCurrentPanel()))) {
+            return null;
+        }
 
         return $user;
+    }
+
+    // The panel guard restores the session by id through its own model, so a user of another model must not sign in.
+    protected function belongsToPanelGuard(Authenticatable $user): bool
+    {
+        $model = $this->plugin()->getPanelGuardModel();
+
+        return ($model === null) || ($user instanceof $model);
+    }
+
+    protected function storedIdentifier(Authenticatable $user): string
+    {
+        return (string) data_get($user, $this->plugin()->getUserIdentifierColumn());
     }
 
     protected function getEmailFormComponent(): Component
@@ -349,12 +462,12 @@ class Login extends BaseLogin
 
     public function routeNotificationForMail(): string
     {
-        return $this->identifier;
+        return $this->notificationRoute;
     }
 
     public function routeNotificationForVonage(): string
     {
-        return $this->identifier;
+        return $this->notificationRoute;
     }
 
     protected function ensureUserCanAccessPanel(?Authenticatable $user): void
@@ -383,24 +496,14 @@ class Login extends BaseLogin
 
             return redirect()->intended($path);
         } else {
-            $this->generateCode();
-
-            $this->sendOtpToUser($this->otpCode);
-
-            $this->step = 2;
+            $this->requestCode($this->findUser($data));
         }
     }
 
     protected function checkCredentials($data): void
     {
         if ($this->isPasswordless()) {
-            $this->getUserFromFormData($data);
-
-            $this->generateCode();
-
-            $this->sendOtpToUser($this->otpCode);
-
-            $this->step = 2;
+            $this->requestCode($this->findUser($data));
 
             return;
         }

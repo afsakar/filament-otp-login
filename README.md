@@ -95,6 +95,8 @@ FilamentOtpLoginPlugin::make()
 
 Use `->tableName()`, `->identifierColumn()`, `->userModel()`, `->passwordless()`, and `->notification()` when a panel needs different behavior.
 
+By default users are looked up through the model of the panel's auth guard. If you set `->userModel()`, it must be that same model: the login is refused for any other model.
+
 If you want to ignore specific user groups from OTP login just implement the `Afsakar\FilamentOtpLogin\Models\Contracts\CanLoginDirectly` trait in your User model.
 
 ```php
@@ -118,6 +120,10 @@ _*Note:* For medium and large scale applications, you only need to run "php arti
 OTP codes are hashed before they are stored in the database.
 
 To enable passwordless login, call `->passwordless()`. When enabled, users log in with the configured identifier and OTP only.
+
+This login page does not run Filament's own multi-factor challenge. On a panel that uses `->multiFactorAuthentication()`, users who have enabled a Filament multi-factor method cannot log in through this page; they see a message asking them to contact an administrator.
+
+Code checks also count per account, whatever the client IP: after the configured rate-limit attempts, codes for that account are refused until the rate-limit window passes. Requesting a new code does not reset this count.
 
 ## Custom Login Page
 
