@@ -78,6 +78,7 @@ class FilamentOtpLoginServiceProvider extends PackageServiceProvider
     {
         return [
             'create_filament_otp_login_table',
+            'add_panel_id_to_filament_otp_login_table',
         ];
     }
 }

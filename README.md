@@ -52,6 +52,17 @@ return [
 
 ```
 
+### Upgrading to 1.4.1
+
+1.4.1 is a security release. It adds a `panel_id` column to the OTP codes table, so publish and run the new migration before you deploy it; logins fail until the column exists:
+
+```bash
+php artisan vendor:publish --tag="filament-otp-login-migrations"
+php artisan migrate
+```
+
+OTP codes are now stored as hashes, so codes created before the upgrade no longer verify; users can request a new one. If you extend the login page: `generateCode()` and `verifyCode()` are now protected and take the user, `sendOtpToUser()` takes the user instead of the code, and the `email` property is no longer public.
+
 ## Usage
 
 Just register the `Afsakar\FilamentOtpLogin\FilamentOtpLoginPlugin` plugin in the your panel provider file.

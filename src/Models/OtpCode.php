@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\MassPrunable;
 use Illuminate\Database\Eloquent\Model;
 
 /**
+ * @property string|null $panel_id
  * @property string $code
  * @property string $email
  * @property \Carbon\Carbon $expires_at
